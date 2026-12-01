@@ -669,32 +669,25 @@ document.addEventListener("keydown", (event) => {
 const INTRO_MS = 4600;
 let introTimer = null;
 
-function markIntroSeen() {
-    try { localStorage.setItem("uca_intro_seen", "1"); } catch (_) { /* optional */ }
-}
-
 function endIntro() {
     const el = $("intro");
     const root = document.documentElement;
     clearTimeout(introTimer);
     if (!root.classList.contains("intro-playing")) return;
     el.classList.add("leaving");
-    markIntroSeen();
     setTimeout(() => {
         root.classList.remove("intro-pending", "intro-playing");
         el.classList.remove("run", "leaving");
     }, 700);
 }
 
-function startIntro(force = false) {
+function startIntro() {
     const root = document.documentElement;
     const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let seen = false;
-    try { seen = !!localStorage.getItem("uca_intro_seen"); } catch (_) { /* treat as unseen */ }
 
-    if (!force && (seen || reduce)) {
+    // Plays on every load or refresh; skipped only for people who asked for reduced motion.
+    if (reduce) {
         root.classList.remove("intro-pending");
-        if (reduce) markIntroSeen();
         return;
     }
 
@@ -713,6 +706,5 @@ document.addEventListener("keydown", (event) => {
         endIntro();
     }
 });
-$("replayIntro").addEventListener("click", () => startIntro(true));
 
 startIntro();

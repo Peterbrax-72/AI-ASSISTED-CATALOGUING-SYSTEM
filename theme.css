@@ -328,7 +328,6 @@ html.intro-pending body { overflow: hidden; }
 }
 .link-btn:hover { color: var(--brass); }
 .approve-status .link-btn { padding: 0 2px; font-size: inherit; }
-.site-footer .link-btn { display: block; margin: 6px auto 0; font-size: 12px; color: var(--muted); text-decoration: none; }
 
 .tick { position: fixed; inset: 0; z-index: 950; display: none; align-items: center; justify-content: center; pointer-events: none; }
 .tick.show { display: flex; animation: tickOverlay 2.3s ease both; }

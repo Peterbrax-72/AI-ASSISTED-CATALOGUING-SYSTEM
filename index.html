@@ -6,11 +6,12 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231f3a5f'/%3E%3Cpath d='M8 7h13a3 3 0 0 1 3 3v15H11a3 3 0 0 1-3-3z' fill='%23fff'/%3E%3C/svg%3E">
     <title>Universal Cataloging Assistant</title>
     <script>
-        /* Mark first-time visitors before first paint so the interface does not flash behind the intro. */
-        try { if (!localStorage.getItem("uca_intro_seen")) document.documentElement.classList.add("intro-pending"); }
-        catch (e) { document.documentElement.classList.add("intro-pending"); }
+        /* Play the intro on every load/refresh; mark it before first paint so the interface does not flash behind it. */
+        if (!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)) {
+            document.documentElement.classList.add("intro-pending");
+        }
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=6.1d">
+    <link rel="stylesheet" href="/static/style.css?v=6.1e">
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 
     <style>
@@ -131,7 +132,7 @@
             .api-status-head, .catalog-section-head { flex-direction:column; }
         }
     </style>
-    <link rel="stylesheet" href="/static/theme.css?v=6.1d">
+    <link rel="stylesheet" href="/static/theme.css?v=6.1e">
 </head>
 
 <body>
@@ -299,9 +300,8 @@
     <a href="https://peterbarakaphilip.netlify.app" target="_blank">
         Developed by Pinchezmedia254
     </a>
-    <button id="replayIntro" class="link-btn" type="button">▶ Replay intro</button>
 </footer>
 
-<script src="/static/app.js?v=6.1d"></script>
+<script src="/static/app.js?v=6.1e"></script>
 </body>
 </html>
