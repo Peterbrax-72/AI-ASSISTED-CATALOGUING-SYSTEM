@@ -318,6 +318,9 @@ class ApiBehaviour(unittest.TestCase):
         self.assertEqual(self.client.get("/static/app.js").status_code, 200)
         self.assertEqual(self.client.get("/static/style.css").status_code, 200)
         self.assertEqual(self.client.get("/static/theme.css").status_code, 200)
+        self.assertEqual(self.client.get("/static/vendor/zxing.min.js").status_code, 200)
+        self.assertEqual(self.client.get("/static/vendor/../server.py").status_code, 404)
+        self.assertEqual(self.client.get("/static/vendor/ZXING-LICENSE.txt").status_code, 404)
 
     def test_lcsh_parsing(self):
         raw = ["libraries", ["Libraries", "Libraries--Kenya"], ["", ""], ["http://id.loc.gov/a", "http://id.loc.gov/b"]]

@@ -361,19 +361,20 @@ async function loadAuthority(cls, book) {
    SEARCH BUTTON
 ========================= */
 
-$("searchBtn").addEventListener("click", async () => {
+async function runSearch(opts = {}) {
     const query = $("query").value.trim();
     if (!query) {
         $("searchStatus").textContent = "Enter a title, author or ISBN.";
-        return;
+        return null;
     }
 
     $("searchStatus").textContent = "Searching real bibliographic records…";
     $("searchBtn").disabled = true;
     $("searchBtn").textContent = "Searching…";
 
+    let data = null;
     try {
-        const data = await searchBooks(query);
+        data = await searchBooks(query);
         renderStatus(data);
         renderMatches(data);
 
@@ -383,6 +384,19 @@ $("searchBtn").addEventListener("click", async () => {
             $("searchStatus").textContent = "No bibliographic records found — showing a query-based suggestion only.";
         } else {
             $("searchStatus").textContent = `Search complete — ${data.docs.length} records found.`;
+        }
+
+        // A scanned ISBN that matches a record exactly is opened straight away.
+        if (opts.scanned && !data.fallback) {
+            const hit = data.docs.findIndex((b) => (b.isbn || []).some((i) => {
+                const c = String(i).replace(/[^0-9X]/gi, "").toUpperCase();
+                return (c.length === 13 || c.length === 10) && toIsbn13(c) === opts.scanned;
+            }));
+            const btn = hit >= 0 ? $("matchList").querySelectorAll(".analyze-btn")[hit] : null;
+            if (btn) {
+                data.__hit = data.docs[hit];
+                btn.click();
+            }
         }
     } catch (error) {
         console.error("SEARCH ERROR:", error);
@@ -394,11 +408,15 @@ $("searchBtn").addEventListener("click", async () => {
                 <p>${esc(error.message)}</p>
             </div></div>`;
         $("matches").classList.remove("hidden");
+        data = { error: error.message };
     } finally {
         $("searchBtn").disabled = false;
         $("searchBtn").textContent = "Search";
     }
-});
+    return data;
+}
+
+$("searchBtn").addEventListener("click", () => runSearch());
 
 $("query").addEventListener("keydown", (event) => {
     if (event.key === "Enter") $("searchBtn").click();
@@ -409,19 +427,21 @@ $("query").addEventListener("keydown", (event) => {
    SEARCH / PHOTO TABS
 ========================= */
 
+const MODE_PANELS = { search: "searchMode", scan: "scanMode", photo: "photoMode" };
+
 document.querySelectorAll(".tab").forEach((tab) => {
     tab.addEventListener("click", () => {
-        document.querySelectorAll(".tab").forEach((item) => item.classList.remove("active"));
-        tab.classList.add("active");
-        const photoMode = tab.dataset.mode === "photo";
-        $("searchMode").classList.toggle("hidden", photoMode);
-        $("photoMode").classList.toggle("hidden", !photoMode);
+        const mode = tab.dataset.mode;
+        document.querySelectorAll(".tab").forEach((item) => item.classList.toggle("active", item === tab));
+        Object.entries(MODE_PANELS).forEach(([m, id]) => $(id).classList.toggle("hidden", m !== mode));
+        if (mode !== "scan") stopCamera();
+        if (mode === "scan") setTimeout(() => $("scanInput").focus(), 60);
     });
 });
 
 function showTab(mode) {
     const tab = document.querySelector(`.tab[data-mode="${mode}"]`);
-    if (tab) tab.click();
+    if (tab && !tab.classList.contains("active")) tab.click();
 }
 
 
@@ -660,6 +680,343 @@ $("approveDialog").addEventListener("click", (event) => {
 document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !$("approveDialog").classList.contains("hidden")) closeApproveDialog();
 });
+
+
+/* =========================
+   BARCODE / ISBN SCANNING
+========================= */
+
+function isbn10Valid(s) {
+    if (!/^\d{9}[\dX]$/.test(s)) return false;
+    let total = 0;
+    for (let i = 0; i < 10; i++) total += (s[i] === "X" ? 10 : Number(s[i])) * (10 - i);
+    return total % 11 === 0;
+}
+
+function isbn13Valid(s) {
+    if (!/^\d{13}$/.test(s)) return false;
+    let total = 0;
+    for (let i = 0; i < 13; i++) total += Number(s[i]) * (i % 2 ? 3 : 1);
+    return total % 10 === 0;
+}
+
+function toIsbn13(s) {
+    if (s.length === 13) return s;
+    const core = "978" + s.slice(0, 9);
+    let total = 0;
+    for (let i = 0; i < 12; i++) total += Number(core[i]) * (i % 2 ? 3 : 1);
+    return core + ((10 - (total % 10)) % 10);
+}
+
+/* Turn whatever a scanner or camera read into a valid ISBN, or explain why not. */
+function parseScan(raw) {
+    let d = String(raw || "").toUpperCase().replace(/[^0-9X]/g, "");
+    if (!d) return { ok: false, reason: "Nothing was read. Scan again." };
+
+    // Book barcodes often carry a 2- or 5-digit price add-on after the 13-digit EAN.
+    if (d.length === 15 || d.length === 18) d = d.slice(0, 13);
+
+    if (d.length === 13) {
+        if (!/^97[89]/.test(d)) {
+            return {
+                ok: false,
+                reason: d.startsWith("977")
+                    ? "That is a magazine/serial barcode (ISSN), not a book ISBN."
+                    : "That barcode is not a book ISBN (ISBN barcodes start with 978 or 979). Scan the ISBN barcode."
+            };
+        }
+        if (!isbn13Valid(d)) return { ok: false, reason: "The ISBN check digit failed, so the scan was misread. Scan again." };
+        return { ok: true, isbn13: d };
+    }
+    if (d.length === 10) {
+        if (!isbn10Valid(d)) return { ok: false, reason: "The ISBN-10 check digit failed, so it was misread or mistyped. Scan again." };
+        return { ok: true, isbn13: toIsbn13(d) };
+    }
+    return { ok: false, reason: `Read ${d.length} digits, but an ISBN has 10 or 13. Scan again.` };
+}
+
+let audioCtx = null;
+function beep(ok) {
+    try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = ok ? 1040 : 220;
+        gain.gain.value = 0.08;
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + (ok ? 0.12 : 0.3));
+    } catch (_) { /* sound is optional */ }
+}
+
+function setScan(kind, message) {
+    const status = $("scanStatus");
+    status.textContent = message;
+    status.dataset.kind = kind;
+    replay(status, "pulse");
+    if (kind === "ok" || kind === "bad") {
+        const input = $("scanInput");
+        input.classList.remove("scan-ok", "scan-bad");
+        void input.offsetWidth;
+        input.classList.add(kind === "ok" ? "scan-ok" : "scan-bad");
+    }
+}
+
+/* ---- recent scans ---- */
+let scanHistory = [];
+
+function renderScanHistory() {
+    const box = $("scanHistory");
+    box.innerHTML = "";
+    scanHistory.forEach((item) => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "scan-chip";
+        chip.innerHTML = `<b>${esc(item.isbn)}</b>${item.title ? `<span>${esc(item.title)}</span>` : ""}`;
+        chip.title = "Scan this ISBN again";
+        chip.addEventListener("click", () => handleScan(item.isbn));
+        box.appendChild(chip);
+    });
+}
+
+function rememberScan(isbn, title) {
+    scanHistory = scanHistory.filter((x) => x.isbn !== isbn);
+    scanHistory.unshift({ isbn, title: title || null });
+    scanHistory = scanHistory.slice(0, 6);
+    renderScanHistory();
+}
+
+/* ---- handling one scan ---- */
+let lastScan = { code: "", time: 0 };
+let scanBusy = false;
+
+async function handleScan(raw) {
+    const parsed = parseScan(raw);
+    const now = Date.now();
+
+    if (parsed.ok && parsed.isbn13 === lastScan.code && now - lastScan.time < 2500) return; // same code seen twice in a row
+    showTab("scan");
+
+    if (!parsed.ok) {
+        setScan("bad", parsed.reason);
+        beep(false);
+        return;
+    }
+    if (scanBusy) return;
+    scanBusy = true;
+    lastScan = { code: parsed.isbn13, time: now };
+
+    beep(true);
+    setScan("ok", `ISBN ${parsed.isbn13} scanned — searching…`);
+    rememberScan(parsed.isbn13, null);
+    $("query").value = parsed.isbn13;
+
+    try {
+        const data = await runSearch({ scanned: parsed.isbn13 });
+        if (!data || data.error) {
+            setScan("bad", "The search could not be completed. Check the connection and scan again.");
+        } else if (data.all_sources_failed) {
+            setScan("bad", "Every bibliographic source failed, so this ISBN could not be looked up. Check the connection.");
+        } else if (data.fallback) {
+            setScan("warn", `No record was found for ISBN ${parsed.isbn13}. You can catalogue it manually or try another copy.`);
+        } else if (data.__hit) {
+            setScan("ok", `Found: ${data.__hit.title} — details are below.`);
+            rememberScan(parsed.isbn13, data.__hit.title);
+        } else {
+            setScan("warn", `No exact ISBN match for ${parsed.isbn13}. The closest records are listed below — check before choosing.`);
+        }
+    } finally {
+        scanBusy = false;
+    }
+}
+
+/* ---- the scan field (typed, pasted, or a scanner that types into it) ---- */
+let scanDebounce = null;
+
+function submitScanField() {
+    const value = $("scanInput").value;
+    $("scanInput").value = "";
+    if (value.trim()) handleScan(value);
+    $("scanInput").focus();
+}
+
+$("scanInput").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+        event.preventDefault();
+        submitScanField();
+    }
+});
+$("scanInput").addEventListener("input", () => {
+    clearTimeout(scanDebounce);
+    const digits = $("scanInput").value.replace(/[^0-9X]/gi, "");
+    // A full ISBN-13 (or with add-on) is searched automatically; ISBN-10 waits for Enter or the button.
+    if ([13, 15, 18].includes(digits.length)) scanDebounce = setTimeout(submitScanField, 180);
+});
+$("scanGo").addEventListener("click", submitScanField);
+
+/* ---- keyboard-wedge scanners work anywhere on the page ----
+   A USB/Bluetooth scanner "types" the digits very fast and presses Enter. When no text box
+   has focus, fast digits followed by Enter are treated as a scan. */
+let wedgeBuffer = "";
+let wedgeLast = 0;
+
+document.addEventListener("keydown", (event) => {
+    const root = document.documentElement;
+    if (root.classList.contains("intro-playing") || !$("approveDialog").classList.contains("hidden")) return;
+
+    const active = document.activeElement;
+    const typing = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable);
+    if (typing) return;
+
+    const now = Date.now();
+    if (event.key === "Enter") {
+        if (wedgeBuffer.length >= 10) {
+            event.preventDefault(); // stops Enter from "clicking" whichever button has focus
+            const code = wedgeBuffer;
+            wedgeBuffer = "";
+            handleScan(code);
+        } else {
+            wedgeBuffer = "";
+        }
+        return;
+    }
+    if (/^[0-9xX-]$/.test(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (now - wedgeLast > 100) wedgeBuffer = ""; // humans are slower than scanners
+        wedgeBuffer += event.key;
+        wedgeLast = now;
+    }
+});
+
+/* ---- camera scanning ---- */
+let camStream = null;
+let camTimer = null;
+let zxingLoading = null;
+let lastNonIsbnNote = 0;
+
+function setCameraUI(on) {
+    $("cameraBox").classList.toggle("hidden", !on);
+    $("cameraBtn").textContent = on ? "Stop camera" : "Use camera";
+}
+
+function loadZxing() {
+    if (window.ZXing) return Promise.resolve();
+    if (!zxingLoading) {
+        zxingLoading = new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            script.src = "/static/vendor/zxing.min.js";
+            script.onload = resolve;
+            script.onerror = () => { zxingLoading = null; reject(new Error("Could not load the barcode reader.")); };
+            document.head.appendChild(script);
+        });
+    }
+    return zxingLoading;
+}
+
+function stopCamera() {
+    clearInterval(camTimer);
+    camTimer = null;
+    if (camStream) {
+        camStream.getTracks().forEach((t) => t.stop());
+        camStream = null;
+    }
+    const video = $("scanVideo");
+    if (video) video.srcObject = null;
+    setCameraUI(false);
+}
+
+function onCameraCode(text) {
+    const parsed = parseScan(text);
+    if (parsed.ok) {
+        stopCamera();           // one book at a time: stop, show the record, press again for the next
+        handleScan(parsed.isbn13);
+        return;
+    }
+    // Ignore misreads quietly, but tell the user when it is clearly a non-book barcode.
+    const digits = String(text || "").replace(/\D/g, "");
+    if (digits.length >= 12 && Date.now() - lastNonIsbnNote > 2500) {
+        lastNonIsbnNote = Date.now();
+        setScan("warn", parsed.reason);
+    }
+}
+
+async function startCamera() {
+    if (camStream) return;
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setScan("bad", "The camera needs a secure page. Open the app at http://127.0.0.1:5000 (not a network address), or use a barcode scanner.");
+        return;
+    }
+
+    setCameraUI(true);
+    setScan("info", "Starting the camera…");
+    const video = $("scanVideo");
+
+    try {
+        let detect = null;
+        if ("BarcodeDetector" in window) {
+            try {
+                const formats = await BarcodeDetector.getSupportedFormats();
+                if (formats.includes("ean_13")) {
+                    const detector = new BarcodeDetector({ formats: ["ean_13", "ean_8", "upc_a"] });
+                    detect = async () => {
+                        const codes = await detector.detect(video);
+                        return codes.length ? codes[0].rawValue : null;
+                    };
+                }
+            } catch (_) { detect = null; }
+        }
+        if (!detect) {
+            // Fallback decoder (ZXing) for browsers without BarcodeDetector: read frames from a canvas.
+            await loadZxing();
+            const hints = new Map();
+            hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,
+                [ZXing.BarcodeFormat.EAN_13, ZXing.BarcodeFormat.EAN_8, ZXing.BarcodeFormat.UPC_A]);
+            hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
+            const reader = new ZXing.MultiFormatReader();
+            reader.setHints(hints);
+            const canvas = document.createElement("canvas");
+            detect = async () => {
+                if (!video.videoWidth) return null;
+                canvas.width = video.videoWidth;
+                canvas.height = video.videoHeight;
+                canvas.getContext("2d", { willReadFrequently: true }).drawImage(video, 0, 0);
+                try {
+                    const bitmap = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(canvas)));
+                    return reader.decode(bitmap).getText();
+                } catch (_) { return null; } // no barcode in this frame
+            };
+        }
+
+        camStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }
+        });
+        video.srcObject = camStream;
+        await video.play();
+        let working = false;
+        camTimer = setInterval(async () => {
+            if (working) return;
+            working = true;
+            try {
+                const text = await detect();
+                if (text && camStream) onCameraCode(text);
+            } catch (_) { /* frame not ready */ } finally { working = false; }
+        }, 250);
+        setScan("info", "Camera ready — hold the barcode inside the frame.");
+    } catch (error) {
+        console.error("CAMERA ERROR:", error);
+        stopCamera();
+        const name = error && error.name;
+        const message = name === "NotAllowedError" ? "Camera permission was denied. Allow the camera for this page and try again."
+            : name === "NotFoundError" ? "No camera was found on this device."
+            : name === "NotReadableError" ? "The camera is in use by another program."
+            : "The camera could not be started. You can still use a barcode scanner or type the ISBN.";
+        setScan("bad", message);
+    }
+}
+
+$("cameraBtn").addEventListener("click", () => (camStream ? stopCamera() : startCamera()));
+window.addEventListener("pagehide", stopCamera);
 
 
 /* =========================

@@ -351,3 +351,67 @@ html.intro-pending body { overflow: hidden; }
 @keyframes tickDraw { to { stroke-dashoffset: 0; } }
 @keyframes tickRing { from { stroke-width: 3; opacity: 1; } to { stroke-width: 14; opacity: 0; } }
 .tick-card svg { overflow: visible; }
+
+
+/* =====================================================================
+   SCAN ISBN TAB
+   ===================================================================== */
+.scan-hero { display: flex; gap: 16px; align-items: center; margin-bottom: 16px; }
+.scan-icon {
+    flex: 0 0 auto; width: 64px; height: 64px; border-radius: 16px; display: grid; place-items: center;
+    color: #fff; background: linear-gradient(140deg, var(--navy-2), var(--navy));
+    box-shadow: 0 10px 22px -12px rgba(31, 58, 95, .8); position: relative; overflow: hidden;
+}
+.scan-icon::after {
+    content: ""; position: absolute; left: 8px; right: 8px; height: 2px; background: #ff5a4f;
+    box-shadow: 0 0 8px #ff5a4f; top: 14px; animation: laserIdle 2.2s ease-in-out infinite;
+}
+.scan-title { display: block; font: 700 19px/1.25 Georgia, serif; margin-bottom: 4px; }
+.scan-hint { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; max-width: 620px; }
+.scan-row input { font: 600 18px/1.2 "SF Mono", "Cascadia Mono", Consolas, monospace; letter-spacing: .06em; }
+.scan-row input.scan-ok { animation: scanOk .9s ease-out; }
+.scan-row input.scan-bad { animation: scanBad .5s ease-in-out; }
+
+.scan-status { font-weight: 600; padding: 10px 14px; border-radius: 12px; background: #f3f5f9; min-height: 1.3em; }
+.scan-status:empty { display: none; }
+.scan-status[data-kind="ok"] { background: #e3f4e8; color: #1c6b37; }
+.scan-status[data-kind="bad"] { background: #fde7e7; color: #8a2a2a; }
+.scan-status[data-kind="warn"] { background: #fdf1d6; color: #7a5200; }
+.scan-status.pulse { animation: rise .35s var(--ease) both; }
+
+.scan-history { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.scan-chip {
+    display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; max-width: 240px;
+    padding: 7px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; cursor: pointer;
+    font-family: inherit; text-align: left; animation: chipPop .4s var(--ease) both;
+    transition: transform .18s var(--ease), border-color .2s, box-shadow .2s;
+}
+.scan-chip:hover { transform: translateY(-2px); border-color: var(--navy); box-shadow: 0 8px 18px -12px rgba(31, 58, 95, .6); }
+.scan-chip b { font: 700 13px/1.2 "SF Mono", Consolas, monospace; color: var(--navy); }
+.scan-chip span { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 215px; }
+
+.camera-box {
+    position: relative; margin-top: 14px; border-radius: 18px; overflow: hidden; background: #0b1220;
+    max-width: 560px; aspect-ratio: 4 / 3; box-shadow: 0 18px 36px -20px rgba(15, 23, 42, .7);
+    animation: rise .4s var(--ease) both;
+}
+.camera-box video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.scan-frame {
+    position: absolute; left: 10%; right: 10%; top: 28%; bottom: 28%; border-radius: 14px;
+    border: 2px solid rgba(255, 255, 255, .85); box-shadow: 0 0 0 999px rgba(11, 18, 32, .45);
+}
+.scan-frame::before, .scan-frame::after {
+    content: ""; position: absolute; width: 26px; height: 26px; border: 4px solid #b8893b;
+}
+.scan-frame::before { left: -3px; top: -3px; border-right: 0; border-bottom: 0; border-radius: 12px 0 0 0; }
+.scan-frame::after { right: -3px; bottom: -3px; border-left: 0; border-top: 0; border-radius: 0 0 12px 0; }
+.scan-frame .laser {
+    position: absolute; left: 6px; right: 6px; height: 2px; background: #ff5a4f; box-shadow: 0 0 10px 1px #ff5a4f;
+    top: 8%; animation: laserSweep 1.8s ease-in-out infinite alternate;
+}
+.camera-tip { position: absolute; left: 0; right: 0; bottom: 10px; margin: 0; text-align: center; color: #fff; font-size: 13px; opacity: .9; }
+
+@keyframes laserSweep { from { top: 8%; } to { top: 88%; } }
+@keyframes laserIdle { 0%, 100% { top: 14px; opacity: .4; } 50% { top: 46px; opacity: 1; } }
+@keyframes scanOk { 0% { box-shadow: 0 0 0 0 rgba(45, 138, 75, .6); border-color: var(--ok); } 100% { box-shadow: 0 0 0 14px rgba(45, 138, 75, 0); } }
+@keyframes scanBad { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-7px); } 40% { transform: translateX(7px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(4px); } }

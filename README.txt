@@ -39,6 +39,11 @@ WHAT CHANGED IN 6.1
   matches first; journal articles rank below books.
 - Draft AACR2-style description cards; working Edit; Approve downloads a JSON record.
 - OCR text is placed in the search box for correction before searching.
+- SCAN ISBN tab: use a USB/Bluetooth barcode scanner (it works from any tab - just scan) or the
+  camera. Scans are validated (ISBN-10/13 check digit, price add-ons ignored, non-book barcodes
+  rejected), searched automatically, and the exact ISBN match is opened for cataloguing.
+  Camera scanning needs http://127.0.0.1:5000 (browsers block cameras on network addresses).
+  The camera decoder is ZXing (Apache-2.0), vendored in vendor/ with its licence.
 
 NOTES
 - All inferred DDC numbers are suggestions. Verify every number against an authorised DDC edition.
