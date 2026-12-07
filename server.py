@@ -9,6 +9,8 @@ import time
 
 import requests
 
+import knowledge
+import local_store
 import classifier
 
 BASE = Path(__file__).resolve().parent
@@ -205,6 +207,8 @@ def make_doc(source, **fields):
         "subject": [], "scholarly_subjects": [], "isbn": [], "publisher": [], "language": [],
         "description": None, "first_sentence": [], "number_of_pages": None,
         "cover_i": None, "doi": None, "url": None,
+        "subtitle": None, "edition": None, "by_statement": None,
+        "publish_places": [], "series": [],
     }
     doc.update(fields)
     doc["source"] = source
@@ -281,9 +285,11 @@ def _compatible(a, b):
 
 def _merge_into(base, other):
     base["author_name"] = unique_names(as_list(base.get("author_name")) + as_list(other.get("author_name")))
-    for field in ("subject", "scholarly_subjects", "isbn", "publisher", "language", "first_sentence"):
+    for field in ("subject", "scholarly_subjects", "isbn", "publisher", "language", "first_sentence",
+                  "publish_places", "series"):
         base[field] = unique(as_list(base.get(field)) + as_list(other.get(field)))
     for field in ("first_publish_year", "number_of_pages", "cover_i", "doi", "url", "type",
+                  "subtitle", "edition", "by_statement", "lcsh_heading",
                   "container_title", "volume", "issue", "page", "metadata_type"):
         if base.get(field) in (None, "", []) and other.get(field) not in (None, "", []):
             base[field] = other[field]
@@ -375,8 +381,13 @@ def open_library_search(q):
     if not isinstance(raw.get("docs", []), list):
         raise SourceError("invalid_response", "Unexpected 'docs' structure")
 
+    searched = to_isbn13(q[5:]) if q.lower().startswith("isbn:") else None
     docs = []
     for book in raw.get("docs", []):
+        isbns = as_list(book.get("isbn"))
+        if searched and searched in {to_isbn13(i) for i in isbns}:
+            # keep the searched ISBN even if the work lists many editions
+            isbns = [searched] + [i for i in isbns if to_isbn13(i) != searched]
         docs.append(make_doc(
             "Open Library",
             key=book.get("key"),
@@ -385,7 +396,7 @@ def open_library_search(q):
             first_publish_year=book.get("first_publish_year"),
             subject=as_list(book.get("subject")),
             ddc=extract_ddc_candidates(book.get("ddc")),
-            isbn=as_list(book.get("isbn"))[:20],
+            isbn=isbns[:20],
             publisher=as_list(book.get("publisher"))[:10],
             language=as_list(book.get("language")),
             description=text_of(book.get("description")),
@@ -397,6 +408,102 @@ def open_library_search(q):
     result = {"numFound": raw.get("numFound", len(docs)), "docs": docs}
     cache_set(cache_key, result)
     return result
+
+
+
+def open_library_edition(q):
+    """Edition-level record for one ISBN: publisher, place, date, pages, series, edition."""
+    isbn = clean_isbn(q)
+    cache_key = "oledition:" + isbn
+    cached = cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    raw = expect_dict(request_json(
+        "https://openlibrary.org/api/books",
+        params={"bibkeys": f"ISBN:{isbn}", "format": "json", "jscmd": "data"},
+        timeout=7,
+    ))
+    data = raw.get(f"ISBN:{isbn}")
+    docs = []
+    if isinstance(data, dict) and data.get("title"):
+        def names(items):
+            items = items if isinstance(items, list) else ([items] if items else [])
+            out = [x.get("name") if isinstance(x, dict) else x for x in items]
+            return [str(x) for x in out if x]
+        ids = data.get("identifiers") or {}
+        isbns = unique(as_list(ids.get("isbn_13")) + as_list(ids.get("isbn_10")) + [isbn])
+        classes = data.get("classifications") or {}
+        year = re.search(r"\d{4}", str(data.get("publish_date") or ""))
+        pages = data.get("number_of_pages")
+        if not pages:
+            m = re.match(r"\s*(\d{1,5})\s*p", str(data.get("pagination") or ""))
+            pages = int(m.group(1)) if m else None
+        docs.append(make_doc(
+            "Open Library (edition)",
+            key=data.get("key") or ("ol-edition:" + isbn),
+            title=str(data.get("title")),
+            subtitle=text_of(data.get("subtitle")),
+            by_statement=text_of(data.get("by_statement")),
+            edition=text_of(data.get("edition_name")),
+            author_name=names(data.get("authors")),
+            first_publish_year=year.group(0) if year else None,
+            subject=names(data.get("subjects")),
+            isbn=isbns,
+            publisher=names(data.get("publishers")),
+            publish_places=names(data.get("publish_places")),
+            series=names(data.get("series")),
+            number_of_pages=pages,
+            description=text_of(data.get("notes")),
+            ddc=extract_ddc_candidates(classes.get("dewey_decimal_class")),
+            lc_classifications=as_list(classes.get("lc_classifications")),
+            url=data.get("url"),
+        ))
+    result = {"numFound": len(docs), "docs": docs}
+    cache_set(cache_key, result)
+    return result
+
+
+
+def local_search(q):
+    """Records the cataloguer created or approved (checked first, no network)."""
+    docs = []
+    for rec in local_store.search(q)[:MAX_RESULTS_PER_SOURCE]:
+        docs.append(make_doc(
+            "Local catalogue",
+            key="local-db:" + rec["id"],
+            title=rec.get("title") or "Untitled",
+            subtitle=rec.get("subtitle"), edition=rec.get("edition"),
+            author_name=as_list(rec.get("author_name")),
+            first_publish_year=rec.get("first_publish_year"),
+            subject=as_list(rec.get("subject")),
+            isbn=as_list(rec.get("isbn")),
+            publisher=as_list(rec.get("publisher")),
+            publish_places=as_list(rec.get("publish_places")),
+            series=as_list(rec.get("series")),
+            number_of_pages=rec.get("number_of_pages"),
+            description=rec.get("notes"),
+            ddc=[rec["ddc"]] if rec.get("ddc") else [],
+            call_number=rec.get("call_number"),
+            lcsh_heading=rec.get("lcsh_heading"),
+            language=as_list(rec.get("language")),
+        ))
+    return {"numFound": len(docs), "docs": docs}
+
+
+def knowledge_docs(query):
+    """Fallback for works no online source returned (mostly literature)."""
+    docs = []
+    for k in knowledge.lookup(query):
+        docs.append(make_doc(
+            knowledge.SOURCE,
+            key="kb:" + normalize_query(k["title"]).replace(" ", "-"),
+            title=k["title"], author_name=[k["author"]],
+            first_publish_year=str(k["year"]),
+            subject=k["subjects"], ddc=[k["ddc"]], language=["eng"],
+            description=f"{k['nationality']} author; {k['form_label'].lower()}.",
+        ))
+    return docs
 
 
 def loc_search(q):
@@ -603,6 +710,11 @@ SCHOLARLY_ARTICLE_TYPES = {
 
 
 def search_relevance(book, query):
+    boost = 3000 if "Local catalogue" in (book.get("sources") or []) else 0
+    return boost + _search_relevance(book, query)
+
+
+def _search_relevance(book, query):
     q = collapse(query)
     words = set(q.split())
     title = collapse(book.get("title"))
@@ -656,19 +768,25 @@ def search_relevance(book, query):
 # =========================================================
 
 SERVICES = [
+    ("Local catalogue", local_search),
     ("Open Library", open_library_search),
     ("Library of Congress", loc_search),
     ("OpenAlex", openalex_search),
     ("Crossref", crossref_search),
     ("Google Books", google_books_search),
+    ("Open Library (edition)", open_library_edition),
 ]
 SKIP_FOR_ISBN = {"OpenAlex", "Crossref"}
+ONLY_FOR_ISBN = {"Open Library (edition)"}
 
 
 def run_service(name, function, query):
     """Run one source. Returns (docs, status_dict, error_text)."""
     if is_isbn_query(query) and name in SKIP_FOR_ISBN:
         return [], source_result(name, "skipped", 0, "Scholarly source not used for ISBN searches"), None
+
+    if name in ONLY_FOR_ISBN and not is_isbn_query(query):
+        return [], source_result(name, "skipped", 0, "Used only for ISBN searches"), None
 
     docs, failure = [], None
     for variant in query_variants(name, query):
@@ -716,9 +834,22 @@ def search():
     docs.sort(key=lambda b: search_relevance(b, query), reverse=True)
     docs = docs[:MAX_RESULTS_RETURNED]
 
-    attempted = [s for s in sources if s["status"] != "skipped"]
+    attempted = [s for s in sources if s["status"] != "skipped" and s["name"] != "Local catalogue"]
     all_failed = bool(attempted) and all(s["status"] == "failed" for s in attempted)
     some_failed = any(s["status"] == "failed" for s in sources)
+
+    kb_docs = []
+    if not docs:
+        kb_docs = knowledge_docs(query)
+        if kb_docs:
+            sources.append(source_result("Built-in knowledge", "ok", len(kb_docs)))
+            return jsonify({
+                "numFound": len(kb_docs), "docs": kb_docs, "source": "Built-in knowledge",
+                "fallback": False, "knowledge": True, "all_sources_failed": False,
+                "sources": sources, "errors": errors,
+                "message": ("Not found in any bibliographic source. Showing built-in knowledge, which is "
+                            "UNVERIFIED — check the number in WebDewey before approving."),
+            })
 
     if not docs:
         if all_failed:
@@ -732,6 +863,7 @@ def search():
         return jsonify({
             "numFound": 1, "docs": [local_record(query)], "source": "Local classification fallback",
             "fallback": True, "all_sources_failed": all_failed, "message": message,
+            "can_create": True,
             "sources": sources, "errors": errors,
         })
 
@@ -752,6 +884,80 @@ def classify_route():
     if not isinstance(book, dict):
         return jsonify({"error": "Send a JSON record in the request body."}), 400
     return jsonify(classifier.classify(book))
+
+
+
+# =========================================================
+# LOCAL CATALOGUE API
+# =========================================================
+
+def _clean_list(value, limit=30, maxlen=300):
+    items = value if isinstance(value, list) else re.split(r"[;\n]", str(value or ""))
+    return [str(x).strip()[:maxlen] for x in items if str(x).strip()][:limit]
+
+
+@app.post("/api/local")
+def local_save():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"error": "Send a JSON record."}), 400
+    title = str(body.get("title") or "").strip()[:300]
+    if not title:
+        return jsonify({"error": "A title is required."}), 400
+
+    ddc = str(body.get("ddc") or "").strip()
+    if ddc:
+        normalised = classifier.normalize_ddc(ddc)
+        if not normalised:
+            return jsonify({"error": f"'{ddc}' is not a valid DDC number (digits, optionally with a decimal part)."}), 400
+        ddc = normalised
+
+    isbns = []
+    for raw in _clean_list(body.get("isbn"), 10, 30):
+        n = clean_isbn(raw)
+        if not n:
+            return jsonify({"error": f"'{raw}' is not a valid ISBN length (10 or 13 digits)."}), 400
+        isbns.append(n)
+
+    year = str(body.get("first_publish_year") or "").strip()
+    if year and not re.fullmatch(r"\d{4}", year):
+        return jsonify({"error": "Year must be 4 digits."}), 400
+    pages = body.get("number_of_pages")
+    try:
+        pages = int(pages) if str(pages or "").strip() else None
+    except ValueError:
+        return jsonify({"error": "Pages must be a number."}), 400
+
+    rec = {
+        "title": title, "subtitle": str(body.get("subtitle") or "").strip()[:300] or None,
+        "author_name": _clean_list(body.get("author_name"), 10),
+        "first_publish_year": year or None,
+        "publisher": _clean_list(body.get("publisher"), 5), "publish_places": _clean_list(body.get("publish_places"), 5),
+        "edition": str(body.get("edition") or "").strip()[:100] or None,
+        "number_of_pages": pages, "isbn": isbns, "subject": _clean_list(body.get("subject"), 20),
+        "ddc": ddc or None, "lcsh_heading": str(body.get("lcsh_heading") or "").strip()[:300] or None,
+        "call_number": str(body.get("call_number") or "").strip()[:100] or None,
+        "notes": str(body.get("notes") or "").strip()[:2000] or None,
+        "origin": str(body.get("origin") or "cataloguer")[:40],
+    }
+    try:
+        saved = local_store.add(rec)
+    except (ValueError, OSError) as exc:
+        return jsonify({"error": f"Could not save: {exc}"}), 500
+    _cache.clear()
+    return jsonify({"saved": True, "record": saved})
+
+
+@app.get("/api/local")
+def local_list():
+    return jsonify({"records": local_store.all_records()})
+
+
+@app.delete("/api/local/<rec_id>")
+def local_delete(rec_id):
+    ok = local_store.delete(rec_id)
+    _cache.clear()
+    return (jsonify({"deleted": True}) if ok else (jsonify({"error": "Not found."}), 404))
 
 
 # =========================================================

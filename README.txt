@@ -43,10 +43,21 @@ WHAT CHANGED IN 6.1
   camera. Scans are validated (ISBN-10/13 check digit, price add-ons ignored, non-book barcodes
   rejected), searched automatically, and the exact ISBN match is opened for cataloguing.
   Camera scanning needs http://127.0.0.1:5000 (browsers block cameras on network addresses).
+  Scanned ISBNs also query Open Library's edition record, which supplies place, publisher,
+  date, pages, edition and series so the draft card is fuller.
   The camera decoder is ZXing (Apache-2.0), vendored in vendor/ with its licence.
+- WHEN NO SOURCE HAS THE BOOK (fiction, literature, local titles):
+  1. Local catalogue (local_catalogue.json, created on first save) is searched first; its DDC,
+     call number and LCSH heading always win over other sources.
+  2. If nothing is found online, a built-in knowledge table (knowledge.py: ~50 well-known literary
+     works, DDC built as language + form + author's period) is offered, labelled UNVERIFIED.
+  3. Otherwise "Create a record manually" opens a form (also under any result list).
+  After approving, "Save to local catalogue" remembers the record for next time.
+  Back up local_catalogue.json to keep your records.
 
 NOTES
 - All inferred DDC numbers are suggestions. Verify every number against an authorised DDC edition.
+- knowledge.py numbers are from general knowledge, not the schedules: verify in WebDewey.
 - Classes 100-900 rules are first-pass and not yet tested class by class.
 - Google Books may return HTTP 429 when its quota is unavailable; the panel shows this.
 - Crossref/OpenAlex do not provide DDC or library call numbers; none are invented.

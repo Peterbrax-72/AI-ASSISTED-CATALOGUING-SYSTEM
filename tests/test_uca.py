@@ -7,7 +7,12 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import tempfile  # noqa: E402
+
+os.environ["UCA_LOCAL_DB"] = os.path.join(tempfile.mkdtemp(), "local_test.json")  # never touch real data
+
 import classifier as C  # noqa: E402
+import knowledge as K  # noqa: E402
 import server as S  # noqa: E402
 
 
@@ -81,6 +86,9 @@ class ClassifierInference(unittest.TestCase):
 
 
 class RealTitles(unittest.TestCase):
+    def test_caecilian_is_amphibian(self):
+        self.assertEqual(inferred("Caecilians of Africa", ["Caecilians"])["classification"]["number"], "597.8")
+
     def test_adult_education_in_uganda(self):
         r = inferred("Adult education in Uganda")
         self.assertEqual(r["classification"]["number"], "374.96761")  # matches a Makerere catalogue record
@@ -276,7 +284,39 @@ class ApiBehaviour(unittest.TestCase):
         self.assertTrue(data["fallback"])
         self.assertTrue(data["all_sources_failed"])
         self.assertIn("NOT an empty result", data["message"])
-        self.assertTrue(all(s["status"] == "failed" and s["error_kind"] == "quota" for s in data["sources"]))
+        self.assertTrue(all(s["status"] == "failed" and s["error_kind"] == "quota" for s in data["sources"] if s["status"] != "skipped" and s["name"] != "Local catalogue"))
+
+    def test_isbn_search_fills_description_from_edition_record(self):
+        isbn = "9781949759228"
+        def fake(url, **kw):
+            if "openlibrary.org/api/books" in url:
+                return FakeResp(200, {f"ISBN:{isbn}": {
+                    "title": "Guide to Living Amphibians", "subtitle": "Field notes",
+                    "authors": [{"name": "J. E. Webb"}], "publishers": [{"name": "Pelagic"}],
+                    "publish_places": [{"name": "Exeter"}], "publish_date": "March 2019",
+                    "number_of_pages": 212, "edition_name": "2nd ed.",
+                    "series": [{"name": "Naturalist series"}],
+                    "classifications": {"dewey_decimal_class": ["597.8"]}}})
+            if "openlibrary.org/search" in url:   # thin work-level record, many editions
+                return FakeResp(200, {"docs": [{"key": "/works/1", "title": "Guide to Living Amphibians",
+                                                "isbn": ["9780000000002"] * 25 + [isbn]}]})
+            return FakeResp(200, {"results": [], "items": []})
+        with mock.patch.object(S.session, "get", side_effect=fake):
+            data = self.client.get(f"/api/search?q={isbn}").get_json()
+        top = data["docs"][0]
+        self.assertEqual(len(data["docs"]), 1)
+        self.assertEqual(top["publish_places"], ["Exeter"])
+        self.assertEqual(top["publisher"], ["Pelagic"])
+        self.assertEqual(top["number_of_pages"], 212)
+        self.assertEqual(top["first_publish_year"], "2019")
+        self.assertEqual(top["edition"], "2nd ed.")
+        self.assertIn(isbn, top["isbn"])
+
+    def test_edition_source_only_for_isbn(self):
+        with mock.patch.object(S.session, "get", return_value=FakeResp(200, {"docs": []})):
+            data = self.client.get("/api/search?q=amphibians").get_json()
+        st = {s["name"]: s["status"] for s in data["sources"]}
+        self.assertEqual(st["Open Library (edition)"], "skipped")
 
     def test_empty_success_differs_from_failure(self):
         def fake(url, **kw):
@@ -292,7 +332,7 @@ class ApiBehaviour(unittest.TestCase):
         with mock.patch.object(S.session, "get", side_effect=fake):
             data = self.client.get("/api/search?q=zzzz").get_json()
         self.assertFalse(data["all_sources_failed"])
-        self.assertTrue(all(s["status"] == "no_results" for s in data["sources"]))
+        self.assertTrue(all(s["status"] == "no_results" for s in data["sources"] if s["status"] != "skipped" and s["name"] != "Local catalogue"))
 
     def test_partial_success_and_merge_through_api(self):
         def fake(url, **kw):
@@ -332,3 +372,76 @@ class ApiBehaviour(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OfflineFallbacks(unittest.TestCase):
+    def setUp(self):
+        S._cache.clear()
+        self.client = S.app.test_client()
+        if os.path.exists(S.local_store.PATH):
+            os.remove(S.local_store.PATH)
+
+    def _nothing(self):
+        return mock.patch.object(S.session, "get", return_value=FakeResp(200, {"docs": [], "results": [], "items": []}))
+
+    def test_literature_found_in_built_in_knowledge(self):
+        with self._nothing():
+            data = self.client.get("/api/search?q=Things Fall Apart").get_json()
+        self.assertTrue(data["knowledge"])
+        self.assertFalse(data["fallback"])
+        top = data["docs"][0]
+        self.assertEqual(top["author_name"], ["Chinua Achebe"])
+        self.assertIn("UNVERIFIED", data["message"])
+        cls = self.client.post("/api/classify", json=top).get_json()
+        self.assertEqual(cls["classification"]["number"], "823.914")
+
+    def test_knowledge_never_invents_unknown_works(self):
+        with self._nothing():
+            data = self.client.get("/api/search?q=The Zorblax Chronicles").get_json()
+        self.assertTrue(data["fallback"])
+        self.assertTrue(data["can_create"])
+        self.assertFalse(data.get("knowledge"))
+
+    def test_literature_numbers(self):
+        self.assertEqual(K.lookup("Hamlet")[0]["ddc"], "822.33")
+        self.assertEqual(K.lookup("Pride and Prejudice")[0]["ddc"], "823.7")
+        self.assertEqual(K.lookup("Americanah")[0]["ddc"], "823.92")
+        self.assertEqual(K.lookup("The Great Gatsby")[0]["ddc"], "813.52")
+        self.assertEqual(K.lookup("The Lion and the Jewel")[0]["ddc"], "822.914")
+
+    def test_manual_record_saved_then_found_and_wins(self):
+        body = {"title": "Kisima cha Maisha", "author_name": "Mwangi, Peter; Otieno, Jane",
+                "first_publish_year": "2011", "isbn": "978-1-949759-22-8", "ddc": "896.3923",
+                "call_number": "896.3923 MWA", "lcsh_heading": "Swahili fiction"}
+        resp = self.client.post("/api/local", json=body)
+        self.assertEqual(resp.status_code, 200)
+        with self._nothing():
+            data = self.client.get("/api/search?q=Kisima cha Maisha").get_json()
+        top = data["docs"][0]
+        self.assertEqual(top["sources"], ["Local catalogue"])
+        self.assertEqual(top["author_name"], ["Mwangi, Peter", "Otieno, Jane"])
+        cls = self.client.post("/api/classify", json=top).get_json()
+        self.assertEqual(cls["classification"]["number"], "896.3923")
+        self.assertEqual(cls["call_number"]["value"], "896.3923 MWA")
+        with self._nothing():  # also found by ISBN
+            self.assertEqual(self.client.get("/api/search?q=9781949759228").get_json()["docs"][0]["title"], "Kisima cha Maisha")
+
+    def test_local_ddc_beats_other_sources(self):
+        chosen, _ = C.choose_source_ddc([{"number": "597.8", "source": "Open Library"},
+                                         {"number": "597.8", "source": "Google Books"},
+                                         {"number": "597.9", "source": "Local catalogue"}])
+        self.assertEqual(chosen["number"], "597.9")
+
+    def test_manual_record_validation(self):
+        bad = [{"title": ""}, {"title": "X", "ddc": "abc"}, {"title": "X", "isbn": "123"},
+               {"title": "X", "first_publish_year": "99"}, {"title": "X", "number_of_pages": "many"}]
+        for body in bad:
+            self.assertEqual(self.client.post("/api/local", json=body).status_code, 400, body)
+
+    def test_same_title_and_author_updates_not_duplicates(self):
+        for ddc in ("823.914", "823.92"):
+            self.client.post("/api/local", json={"title": "Same Book", "author_name": "A. Writer", "ddc": ddc})
+        recs = self.client.get("/api/local").get_json()["records"]
+        self.assertEqual(len(recs), 1)
+        self.assertEqual(recs[0]["ddc"], "823.92")
+        self.assertEqual(self.client.delete(f"/api/local/{recs[0]['id']}").status_code, 200)

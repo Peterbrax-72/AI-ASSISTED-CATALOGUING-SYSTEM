@@ -221,6 +221,10 @@ def choose_source_ddc(candidates):
             cleaned.append({"number": num, "source": src})
     if not cleaned:
         return None, []
+    # A number the cataloguer entered or approved (local catalogue) always wins.
+    local = next((x for x in cleaned if x["source"] == "Local catalogue"), None)
+    if local:
+        return local, cleaned
     groups = {}
     order = []
     for c in cleaned:
@@ -394,7 +398,8 @@ RULES = [
     R("597", "Fishes", ["Fishes"], any_=[r"\bfish(?:es)?\b", r"\bichthyology\b"],
       exclude=[r"\bfishing\b", r"\bfish ?and ?chips\b"]),
     R("597.8", "Amphibians", ["Amphibians"],
-      any_=[r"\bamphibians?\b", r"\bfrogs?\b", r"\btoads?\b", r"\bsalamanders?\b", r"\bnewts?\b", r"\bherpetology\b"]),
+      any_=[r"\bamphibians?\b", r"\bfrogs?\b", r"\btoads?\b", r"\bsalamanders?\b", r"\bnewts?\b", r"\bcaecilians?\b", r"\bherpetology\b"],
+      note="Verified by the cataloguer in WebDewey (2 Dec 2026): amphibians, incl. frogs, toads, salamanders and caecilians, class at 597.8."),
     R("597.9", "Reptiles", ["Reptiles"],
       any_=[r"\breptiles?\b", r"\bsnakes?\b", r"\blizards?\b", r"\bturtles?\b", r"\bcrocodil\w+\b"]),
     R("598", "Birds", ["Birds"], any_=[r"\bbirds?\b", r"\bornithology\b", r"\bbirding\b"]),

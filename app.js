@@ -112,7 +112,7 @@ function renderStatus(data) {
         return `<span class="src-chip ${esc(cls)}" style="--i:${idx}" title="${esc(why)}"><i></i>${esc(s.name)}${s.status === "failed" ? " — " + esc(ERROR_LABEL[s.error_kind] || "failed") : ""}</span>`;
     }).join("");
 
-    const notice = data.message && (failed.length || data.fallback)
+    const notice = data.message && (failed.length || data.fallback || data.knowledge)
         ? `<div class="fallback-notice${data.all_sources_failed ? " danger" : ""}">${esc(data.message)}</div>` : "";
 
     panel.innerHTML = `<div class="src-row"><span class="src-label">Sources</span>${chips}</div>${notice}`;
@@ -196,7 +196,13 @@ function buildCards(book, cls, heading) {
     const isbn = firstIsbn(book);
     const main = authors.length ? invertName(authors[0]) : MISSING("Main entry");
     const responsibility = authors.length ? authors.join(", ") : MISSING("Statement of responsibility");
-    const pub = `${MISSING("Place")} : ${publisher || MISSING("Publisher")}, ${book.first_publish_year || MISSING("Date")}`;
+    const place = (book.publish_places || [])[0];
+    const pub = `${place || MISSING("Place")} : ${publisher || MISSING("Publisher")}, ${book.first_publish_year || MISSING("Date")}`;
+    const titleLine = book.subtitle && !String(book.title || "").includes(book.subtitle)
+        ? `${book.title} : ${book.subtitle}` : (book.title || "Untitled");
+    const statement = book.by_statement ? String(book.by_statement).replace(/\.$/, "") : responsibility;
+    const edition = book.edition ? `${String(book.edition).replace(/\.$/, "")}. — ` : "";
+    const series = (book.series || [])[0] ? ` (${book.series[0]})` : "";
     const call = callNumberInfo(cls);
 
     return `
@@ -211,9 +217,9 @@ function buildCards(book, cls, heading) {
             <article class="catalog-card main-entry-card">
                 <div class="card-body">
                     <p class="catalog-entry"><strong class="editable">${esc(main)}</strong></p>
-                    <p class="catalog-entry"><span class="editable">${esc(book.title || "Untitled")} / ${esc(responsibility)}.</span></p>
-                    <p class="catalog-entry"><span class="editable">${esc(pub)}.</span></p>
-                    <p class="catalog-entry"><span class="editable">${pages ? esc(pages) + " p." : esc(MISSING("Extent"))}</span>
+                    <p class="catalog-entry"><span class="editable">${esc(titleLine)} / ${esc(statement)}.</span></p>
+                    <p class="catalog-entry"><span class="editable">${esc(edition + pub)}.</span></p>
+                    <p class="catalog-entry"><span class="editable">${pages ? esc(pages) + " p." : esc(MISSING("Extent"))}${esc(series)}</span>
                         <span class="editable">${isbn ? " ISBN " + esc(isbn) : ""}</span></p>
                     <p class="catalog-entry catalog-tracing">
                         <span class="editable">1. ${esc(heading || MISSING("Subject heading"))}</span>
@@ -334,6 +340,15 @@ function pickHeading(terms, results) {
 }
 
 async function loadAuthority(cls, book) {
+    if (book.lcsh_heading) {   // heading entered by the cataloguer: no authority guess needed
+        current.heading = book.lcsh_heading;
+        current.headingBasis = "Cataloguer-entered heading (local catalogue)";
+        $("lcsh").innerHTML = `${esc(book.lcsh_heading)}<small class="sub">${esc(current.headingBasis)}</small>`;
+        $("catalogCards").classList.add("no-anim");
+        $("catalogCards").innerHTML = buildCards(book, cls, book.lcsh_heading);
+        flash(["lcsh"]);
+        return;
+    }
     const terms = (cls.lcsh_terms || []).slice(0, 3);
     if (!terms.length) {
         $("lcsh").textContent = "No subject candidate — review manually";
@@ -595,6 +610,98 @@ function recordFileName(record) {
 }
 
 
+
+/* =========================
+   LOCAL CATALOGUE: manual records and saving approved ones
+========================= */
+
+async function saveLocal(record) {
+    const response = await fetch("/api/local", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(record)
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || `Save failed (HTTP ${response.status})`);
+    return body.record;
+}
+
+function openManual() {
+    const q = $("query").value.trim();
+    const isIsbn = /^[0-9Xx-]{10,17}$/.test(q);
+    $("manualForm").reset();
+    $("mError").textContent = "";
+    if (isIsbn) $("mIsbn").value = q;
+    else if (q) $("mTitle").value = q;
+    $("manualDialog").classList.remove("hidden");
+    setTimeout(() => $("mTitle").focus(), 50);
+}
+
+function closeManual() { $("manualDialog").classList.add("hidden"); }
+
+$("manualBtn").addEventListener("click", openManual);
+$("mCancel").addEventListener("click", closeManual);
+$("manualDialog").addEventListener("click", (e) => { if (e.target === $("manualDialog")) closeManual(); });
+document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !$("manualDialog").classList.contains("hidden")) closeManual();
+});
+
+$("manualForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("mError").textContent = "";
+    $("mSave").disabled = true;
+    try {
+        const saved = await saveLocal({
+            title: $("mTitle").value, subtitle: $("mSubtitle").value, author_name: $("mAuthor").value,
+            first_publish_year: $("mYear").value, edition: $("mEdition").value, publish_places: $("mPlace").value,
+            publisher: $("mPublisher").value, number_of_pages: $("mPages").value, isbn: $("mIsbn").value,
+            subject: $("mSubjects").value, ddc: $("mDdc").value, call_number: $("mCall").value,
+            lcsh_heading: $("mLcsh").value, origin: "manual"
+        });
+        closeManual();
+        showTab("search");
+        $("query").value = saved.title;
+        await runSearch();
+        $("matchList").querySelector(".analyze-btn")?.click();
+    } catch (error) {
+        $("mError").textContent = error.message;
+    } finally {
+        $("mSave").disabled = false;
+    }
+});
+
+/* After approving, offer to remember the record so it is found first next time. */
+function offerSaveLocal(status, record) {
+    const book = current && current.book;
+    if (!book || (book.sources || []).includes("Local catalogue") && !current.edited) return;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "link-btn";
+    btn.textContent = "Save to local catalogue";
+    btn.title = "Found first in future searches, with the number and heading you approved";
+    btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        const ddc = /^\d{3}(\.\d+)?$/.test(record.ddc) ? record.ddc : "";
+        try {
+            await saveLocal({
+                title: book.title, subtitle: book.subtitle, author_name: book.author_name || [],
+                first_publish_year: book.first_publish_year, edition: book.edition,
+                publish_places: book.publish_places || [], publisher: book.publisher || [],
+                number_of_pages: book.number_of_pages, isbn: (book.isbn || []).slice(0, 4).filter((i) => /^[0-9Xx]{10}$|^[0-9]{13}$/.test(String(i).replace(/-/g, ""))),
+                subject: (book.subject || []).slice(0, 10), ddc,
+                call_number: record.source_call_number || record.suggested_call_number?.value || "",
+                lcsh_heading: record.lcsh_heading || "", origin: "approved"
+            });
+            btn.replaceWith(document.createTextNode("Saved to the local catalogue."));
+        } catch (error) {
+            btn.disabled = false;
+            btn.textContent = `Could not save (${error.message}) — retry`;
+        }
+    });
+    status.append(" ");
+    status.appendChild(btn);
+}
+
 /* =========================
    APPROVE: ask first, then confirm with a green tick
 ========================= */
@@ -655,6 +762,7 @@ function finishApproval(download) {
         again.addEventListener("click", () => downloadJson(filename, record));
         status.appendChild(again);
     }
+    offerSaveLocal(status, record);
     replay(status, "ok");
     showTick();
 }

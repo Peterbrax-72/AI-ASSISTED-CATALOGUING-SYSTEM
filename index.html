@@ -11,7 +11,7 @@
             document.documentElement.classList.add("intro-pending");
         }
     </script>
-    <link rel="stylesheet" href="/static/style.css?v=6.1f">
+    <link rel="stylesheet" href="/static/style.css?v=6.1g">
     <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 
     <style>
@@ -132,7 +132,7 @@
             .api-status-head, .catalog-section-head { flex-direction:column; }
         }
     </style>
-    <link rel="stylesheet" href="/static/theme.css?v=6.1f">
+    <link rel="stylesheet" href="/static/theme.css?v=6.1g">
 </head>
 
 <body>
@@ -169,6 +169,33 @@
             <button id="adCancel" class="link-btn" type="button">Cancel</button>
         </div>
     </div>
+</div>
+
+<div id="manualDialog" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mdTitle">
+    <form class="modal-card manual-card" id="manualForm" autocomplete="off">
+        <h3 id="mdTitle">Create a catalogue record</h3>
+        <p>For books no source knows (fiction, local publications). Saved on this computer and found first in future searches.</p>
+        <div class="mgrid">
+            <label class="wide">Title *<input id="mTitle" required maxlength="300"></label>
+            <label class="wide">Subtitle<input id="mSubtitle" maxlength="300"></label>
+            <label class="wide">Author(s) <small>(Surname, First; next author)</small><input id="mAuthor"></label>
+            <label>Year<input id="mYear" inputmode="numeric" maxlength="4" placeholder="2011"></label>
+            <label>Edition<input id="mEdition" maxlength="100"></label>
+            <label>Place<input id="mPlace"></label>
+            <label>Publisher<input id="mPublisher"></label>
+            <label>Pages<input id="mPages" inputmode="numeric"></label>
+            <label>ISBN<input id="mIsbn" inputmode="numeric"></label>
+            <label class="wide">Subjects <small>(separate with ;)</small><input id="mSubjects"></label>
+            <label>DDC number<input id="mDdc" inputmode="decimal" placeholder="823.914"></label>
+            <label>Call number<input id="mCall"></label>
+            <label class="wide">LCSH heading<input id="mLcsh" maxlength="300"></label>
+        </div>
+        <p id="mError" class="form-error" role="alert"></p>
+        <div class="modal-actions">
+            <button id="mSave" class="primary" type="submit">Save and open</button>
+            <button id="mCancel" class="link-btn" type="button">Cancel</button>
+        </div>
+    </form>
 </div>
 
 <div id="tick" class="tick" aria-hidden="true">
@@ -264,6 +291,8 @@
             <span id="matchCount"></span>
         </div>
         <div id="matchList"></div>
+        <p class="manual-row">Not the book you need, or not listed anywhere?
+            <button id="manualBtn" class="link-btn" type="button">Create a record manually</button></p>
     </section>
 
     <section id="result" class="result-card hidden">
@@ -333,6 +362,6 @@
     </a>
 </footer>
 
-<script src="/static/app.js?v=6.1f"></script>
+<script src="/static/app.js?v=6.1g"></script>
 </body>
 </html>
